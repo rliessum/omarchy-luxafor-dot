@@ -33,6 +33,11 @@ class ProtocolTests(unittest.TestCase):
             [0x01, 0xFF, 255, 0, 0, 0, 0, 0],
         )
 
+    def test_ble_rgb_frames(self):
+        frames = mod.packets_for_rgb((255, 0, 0))
+        self.assertEqual(frames[0], [0xA1, 255, 0, 0])
+        self.assertEqual(frames[1][:6], [0x00, 0x01, 0xFF, 255, 0, 0])
+
     def test_fade_and_strobe(self):
         self.assertEqual(
             mod.packet_fade((0, 255, 0), 20),

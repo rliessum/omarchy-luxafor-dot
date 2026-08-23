@@ -140,6 +140,21 @@ def packet_solid(rgb: tuple[int, int, int], led: int = LED_ALL) -> list[int]:
     return pad8([0x01, led, r, g, b, 0, 0])
 
 
+def packets_for_rgb(rgb: tuple[int, int, int]) -> list[list[int]]:
+    """Frames the Dot actually ACKs over BLE.
+
+    HID-style 0x01 frames return ASCII ``0\\r`` (ignored). First-byte
+    ``0xA0..0xAF`` returns ``1\\r``. Send both LEDs plus the HID form.
+    """
+    r, g, b = rgb
+    return [
+        [0xA1, r, g, b],
+        [0x00, 0x01, 0xFF, r, g, b, 0, 0, 0],
+        [0x01, 0x01, r, g, b, 0, 0],
+        [0x01, 0x02, r, g, b, 0, 0],
+    ]
+
+
 def packet_fade(rgb: tuple[int, int, int], speed: int, led: int = LED_ALL) -> list[int]:
     r, g, b = rgb
     return pad8([0x02, led, r, g, b, max(0, min(255, speed)), 0])
@@ -223,7 +238,30 @@ def discover(address: str = "") -> list[dict]:
     return found
 
 
-def _wait_flags(bus, path, timeout: float) -> dict:
+_GLIB_READY = False
+
+
+def _ensure_glib() -> None:
+    global _GLIB_READY
+    if _GLIB_READY:
+        return
+    from dbus.mainloop.glib import DBusGMainLoop
+
+    DBusGMainLoop(set_as_default=True)
+    _GLIB_READY = True
+
+
+def _pump(seconds: float) -> None:
+    from gi.repository import GLib
+
+    ctx = GLib.MainContext.default()
+    end = time.time() + seconds
+    while time.time() < end:
+        ctx.iteration(False)
+        time.sleep(0.01)
+
+
+def _wait_flags(bus, path, timeout: float, need_services: bool = False) -> dict:
     import dbus  # type: ignore
 
     props = dbus.Interface(bus.get_object("org.bluez", path), "org.freedesktop.DBus.Properties")
@@ -233,7 +271,7 @@ def _wait_flags(bus, path, timeout: float) -> dict:
         try:
             all_props = props.GetAll("org.bluez.Device1")
         except Exception:
-            time.sleep(0.15)
+            _pump(0.12)
             continue
         last = {
             "connected": bool(all_props.get("Connected")),
@@ -243,9 +281,9 @@ def _wait_flags(bus, path, timeout: float) -> dict:
             "paired": bool(all_props.get("Paired")),
             "uuids": [str(u) for u in all_props.get("UUIDs", [])],
         }
-        if last["connected"]:
+        if last["connected"] and (last["servicesResolved"] or not need_services):
             return last
-        time.sleep(0.15)
+        _pump(0.12)
     return last
 
 
@@ -271,41 +309,42 @@ def _bluetoothctl_connect(address: str, timeout: float) -> str:
     return (proc.stdout or "") + (proc.stderr or "")
 
 
-def ensure_connected(info: dict, timeout: float = 12.0) -> dict:
+def ensure_connected(info: dict, timeout: float = 16.0) -> dict:
+    _ensure_glib()
     dbus, bus, _objects = _bluez()
     path = info["path"]
     address = info.get("address") or ""
+    if info.get("connected") and info.get("servicesResolved"):
+        return info
     if info.get("connected"):
-        waited = _wait_flags(bus, path, min(4.0, timeout))
-        if waited.get("connected"):
+        waited = _wait_flags(bus, path, min(8.0, timeout), need_services=True)
+        if waited.get("connected") and waited.get("servicesResolved"):
             info.update(waited)
             info["path"] = path
             return info
 
-    # dbus-python Device.Connect() without a GLib loop aborts LE links with
-    # le-connection-abort-by-local, especially while the adapter is scanning.
-    # bluetoothctl drives the same D-Bus API with a main loop and succeeds.
     last_out = ""
     deadline = time.time() + timeout
     attempts = 0
     while time.time() < deadline and attempts < 4:
         attempts += 1
-        last_out = _bluetoothctl_connect(address, max(4.0, deadline - time.time()))
-        waited = _wait_flags(bus, path, 3.0)
-        if waited.get("connected"):
+        last_out = _bluetoothctl_connect(address, max(5.0, min(12.0, deadline - time.time())))
+        waited = _wait_flags(bus, path, 8.0, need_services=True)
+        if waited.get("connected") and waited.get("servicesResolved"):
             info.update(waited)
             info["path"] = path
             return info
         current = _refresh_device(address)
         info.update(current)
         path = info["path"]
-        if current.get("connected"):
+        if current.get("connected") and current.get("servicesResolved"):
             return info
-        time.sleep(0.6)
+        _pump(0.5)
 
     snippet = " ".join(last_out.split())[-240:]
     raise DeviceError(
-        "Luxafor Dot is paired but did not connect"
+        "Luxafor Dot did not stay connected long enough to load GATT "
+        "(authentication failed or the bond is stale — re-pair it in the Bluetooth panel)"
         + (f" ({snippet})" if snippet else ""),
         info=info,
     )
@@ -330,27 +369,41 @@ def find_write_char(dev_path: str):
 def write_packet(info: dict, packet: list[int]) -> None:
     import dbus  # type: ignore
 
+    _ensure_glib()
     info = ensure_connected(info)
     last_error = None
-    for attempt in range(3):
+    for attempt in range(5):
         char = find_write_char(info["path"])
         if char is None:
-            time.sleep(0.35)
+            _pump(0.4)
             continue
         payload = dbus.Array([dbus.Byte(b) for b in packet], signature="y")
         try:
             char.WriteValue(payload, {})
+            _pump(0.08)
             return
         except Exception as exc:
             last_error = exc
             message = str(exc)
+            if "Write acquired" in message:
+                raise DeviceError(
+                    "GATT write is locked by another client; restart bluetooth or close nRF/bluetoothctl gatt",
+                    info=info,
+                ) from exc
             if "Not connected" in message or "InProgress" in message or "Failed" in message:
-                info = ensure_connected(_refresh_device(info.get("address") or ""), timeout=8.0)
+                info = ensure_connected(_refresh_device(info.get("address") or ""), timeout=10.0)
                 continue
             raise DeviceError(f"write failed: {exc}", info=info) from exc
     if last_error:
         raise DeviceError(f"write failed: {last_error}", info=info)
     raise DeviceError("Luxafor Dot connected but has no control characteristic", info=info)
+
+
+def write_rgb(info: dict, rgb: tuple[int, int, int]) -> dict:
+    for packet in packets_for_rgb(rgb):
+        write_packet(info, packet)
+        info = _refresh_device(info.get("address") or "")
+    return info
 
 
 def pick_device(address: str) -> dict:
@@ -445,17 +498,15 @@ def apply_command(args: argparse.Namespace) -> dict:
             mode = "off"
         scaled = (0, 0, 0) if mode == "off" else scale_rgb(rgb, brightness)
         if args.cmd == "fade":
-            packet = packet_fade(scaled, args.speed, led)
+            write_packet(info, packet_fade(scaled, args.speed, led))
         elif args.cmd == "strobe":
-            packet = packet_strobe(scaled, args.speed, args.repeat, led)
-        else:
-            packet = packet_solid(scaled, led)
-        write_packet(info, packet)
+            write_packet(info, packet_strobe(scaled, args.speed, args.repeat, led))
+        info = write_rgb(info, scaled)
     elif args.cmd == "off":
         mode = "off"
         preset = "off"
         rgb = (0, 0, 0)
-        write_packet(info, packet_solid(rgb, led))
+        info = write_rgb(info, rgb)
     elif args.cmd == "pattern":
         key = args.pattern.lower()
         if key not in PATTERNS:
