@@ -1,0 +1,492 @@
+#!/usr/bin/python3
+"""Control a Luxafor Dot over BlueZ GATT.
+
+The Dot speaks a tiny command UART on:
+  service 00001234-0000-1000-8000-00805f9b34fb
+  write   00001235-0000-1000-8000-00805f9b34fb  (write-without-response)
+  notify  00001236-0000-1000-8000-00805f9b34fb  (ASCII status + CR)
+
+The write payload is the same HID command the USB Flag uses, without a
+report id. A leading 0x00 byte is the simple-color (letter) form; 0x01 is
+solid RGB; 0x02 fade; 0x03 strobe; 0x06 built-in pattern.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+SERVICE_UUID = "00001234-0000-1000-8000-00805f9b34fb"
+WRITE_UUID = "00001235-0000-1000-8000-00805f9b34fb"
+NOTIFY_UUID = "00001236-0000-1000-8000-00805f9b34fb"
+
+LED_ALL = 0xFF
+
+NAMED_COLORS = {
+    "off": (0, 0, 0),
+    "black": (0, 0, 0),
+    "red": (239, 68, 68),
+    "orange": (249, 115, 22),
+    "yellow": (245, 158, 11),
+    "green": (34, 197, 94),
+    "cyan": (20, 184, 166),
+    "blue": (59, 130, 246),
+    "purple": (168, 85, 247),
+    "magenta": (168, 85, 247),
+    "pink": (236, 72, 153),
+    "white": (255, 255, 255),
+}
+
+PRESETS = {
+    "available": ("#22c55e", "solid"),
+    "free": ("#22c55e", "solid"),
+    "busy": ("#ef4444", "solid"),
+    "dnd": ("#ef4444", "solid"),
+    "away": ("#f59e0b", "solid"),
+    "meeting": ("#a855f7", "solid"),
+    "off": ("#000000", "off"),
+}
+
+PATTERNS = {
+    "luxafor": 1,
+    "random": 2,
+    "police": 3,
+    "random2": 4,
+    "rainbow": 5,
+    "rainbow2": 6,
+    "white": 7,
+    "traffic": 8,
+}
+
+BASIC_LETTERS = {
+    "red": "R",
+    "green": "G",
+    "blue": "B",
+    "cyan": "C",
+    "magenta": "M",
+    "yellow": "Y",
+    "white": "W",
+    "off": "O",
+}
+
+
+def state_path() -> Path:
+    root = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(root) / "omarchy" / "luxafor-dot.json"
+
+
+def load_state() -> dict:
+    path = state_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_state(data: dict) -> None:
+    path = state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def parse_hex_color(value: str) -> tuple[int, int, int]:
+    raw = value.strip().lower()
+    if raw.startswith("#"):
+        raw = raw[1:]
+    if len(raw) == 3 and all(c in "0123456789abcdef" for c in raw):
+        raw = "".join(c * 2 for c in raw)
+    if len(raw) != 6 or any(c not in "0123456789abcdef" for c in raw):
+        raise ValueError(f"invalid color: {value}")
+    return int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+
+
+def parse_color(value: str) -> tuple[int, int, int]:
+    key = value.strip().lower()
+    if key in NAMED_COLORS:
+        return NAMED_COLORS[key]
+    if key in PRESETS:
+        return parse_hex_color(PRESETS[key][0])
+    return parse_hex_color(value)
+
+
+def to_hex(rgb: tuple[int, int, int]) -> str:
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
+def scale_rgb(rgb: tuple[int, int, int], brightness: int) -> tuple[int, int, int]:
+    level = max(0, min(100, int(brightness)))
+    if level >= 100:
+        return tuple(max(0, min(255, int(c))) for c in rgb)  # type: ignore[return-value]
+    return tuple(max(0, min(255, round(c * level / 100))) for c in rgb)  # type: ignore[return-value]
+
+
+def pad8(data: list[int]) -> list[int]:
+    out = [int(b) & 0xFF for b in data]
+    while len(out) < 8:
+        out.append(0)
+    return out[:20]
+
+
+def packet_solid(rgb: tuple[int, int, int], led: int = LED_ALL) -> list[int]:
+    r, g, b = rgb
+    return pad8([0x01, led, r, g, b, 0, 0])
+
+
+def packet_fade(rgb: tuple[int, int, int], speed: int, led: int = LED_ALL) -> list[int]:
+    r, g, b = rgb
+    return pad8([0x02, led, r, g, b, max(0, min(255, speed)), 0])
+
+
+def packet_strobe(rgb: tuple[int, int, int], speed: int, repeat: int, led: int = LED_ALL) -> list[int]:
+    r, g, b = rgb
+    return pad8([0x03, led, r, g, b, max(0, min(255, speed)), 0, max(0, min(255, repeat))])
+
+
+def packet_pattern(pattern: int, repeat: int) -> list[int]:
+    return pad8([0x06, max(1, min(8, pattern)), max(0, min(255, repeat)), 0, 0, 0, 0])
+
+
+def packet_basic(letter: str) -> list[int]:
+    return pad8([0x00, ord(letter[0].upper())])
+
+
+def normalize_address(value: str) -> str:
+    return value.strip().upper().replace("-", ":")
+
+
+def looks_like_luxafor(name: str, uuids: list[str]) -> bool:
+    label = (name or "").upper()
+    uuid_set = {u.lower() for u in uuids}
+    if SERVICE_UUID in uuid_set:
+        return True
+    if label.startswith("LUX DOT") or label.startswith("LUXAFOR"):
+        return True
+    return False
+
+
+class DeviceError(RuntimeError):
+    pass
+
+
+def _bluez():
+    try:
+        import dbus  # type: ignore
+    except ImportError as exc:
+        raise DeviceError(
+            "python-dbus is missing; install it with: omarchy pkg add python-dbus python-gobject"
+        ) from exc
+    bus = dbus.SystemBus()
+    om = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
+    return dbus, bus, om.GetManagedObjects()
+
+
+def _device_props(iface) -> dict:
+    return {
+        "path": "",
+        "address": str(iface.get("Address") or ""),
+        "name": str(iface.get("Name") or iface.get("Alias") or ""),
+        "paired": bool(iface.get("Paired")),
+        "connected": bool(iface.get("Connected")),
+        "trusted": bool(iface.get("Trusted")),
+        "uuids": [str(u) for u in iface.get("UUIDs", [])],
+        "servicesResolved": bool(iface.get("ServicesResolved")),
+    }
+
+
+def discover(address: str = "") -> list[dict]:
+    dbus, bus, objects = _bluez()
+    wanted = normalize_address(address) if address else ""
+    found = []
+    for path, ifaces in objects.items():
+        iface = ifaces.get("org.bluez.Device1")
+        if not iface:
+            continue
+        info = _device_props(iface)
+        info["path"] = str(path)
+        if wanted:
+            if normalize_address(info["address"]) == wanted:
+                found.append(info)
+            continue
+        if looks_like_luxafor(info["name"], info["uuids"]):
+            found.append(info)
+    found.sort(key=lambda d: (not d["connected"], not d["paired"], d["address"]))
+    return found
+
+
+def _wait_flags(bus, path, timeout: float) -> dict:
+    import dbus  # type: ignore
+
+    props = dbus.Interface(bus.get_object("org.bluez", path), "org.freedesktop.DBus.Properties")
+    deadline = time.time() + timeout
+    last = {}
+    while time.time() < deadline:
+        try:
+            all_props = props.GetAll("org.bluez.Device1")
+        except Exception:
+            time.sleep(0.15)
+            continue
+        last = {
+            "connected": bool(all_props.get("Connected")),
+            "servicesResolved": bool(all_props.get("ServicesResolved")),
+            "name": str(all_props.get("Name") or all_props.get("Alias") or ""),
+            "address": str(all_props.get("Address") or ""),
+            "paired": bool(all_props.get("Paired")),
+            "uuids": [str(u) for u in all_props.get("UUIDs", [])],
+        }
+        if last["connected"] and last["servicesResolved"]:
+            return last
+        time.sleep(0.15)
+    return last
+
+
+def ensure_connected(info: dict, timeout: float = 12.0) -> dict:
+    import dbus  # type: ignore
+
+    dbus, bus, _objects = _bluez()
+    path = info["path"]
+    if info.get("connected") and info.get("servicesResolved"):
+        return info
+    dev = dbus.Interface(bus.get_object("org.bluez", path), "org.bluez.Device1")
+    try:
+        dev.Connect()
+    except Exception as exc:
+        message = str(exc)
+        if "Already Connected" not in message and "In Progress" not in message:
+            raise DeviceError(f"failed to connect: {exc}") from exc
+    waited = _wait_flags(bus, path, timeout)
+    if not waited.get("connected"):
+        raise DeviceError("Luxafor Dot is paired but did not connect")
+    info.update(waited)
+    info["path"] = path
+    return info
+
+
+def find_write_char(dev_path: str):
+    import dbus  # type: ignore
+
+    dbus, bus, objects = _bluez()
+    for path, ifaces in objects.items():
+        if not str(path).startswith(dev_path + "/"):
+            continue
+        char = ifaces.get("org.bluez.GattCharacteristic1")
+        if not char:
+            continue
+        if str(char.get("UUID") or "").lower() == WRITE_UUID:
+            obj = bus.get_object("org.bluez", str(path))
+            return dbus.Interface(obj, "org.bluez.GattCharacteristic1")
+    return None
+
+
+def write_packet(info: dict, packet: list[int]) -> None:
+    import dbus  # type: ignore
+
+    info = ensure_connected(info)
+    char = find_write_char(info["path"])
+    if char is None:
+        # Characteristics sometimes lag ServicesResolved by a beat.
+        time.sleep(0.4)
+        char = find_write_char(info["path"])
+    if char is None:
+        raise DeviceError("Luxafor Dot connected but has no control characteristic")
+    payload = dbus.Array([dbus.Byte(b) for b in packet], signature="y")
+    try:
+        char.WriteValue(payload, {})
+    except Exception as exc:
+        raise DeviceError(f"write failed: {exc}") from exc
+
+
+def pick_device(address: str) -> dict:
+    devices = discover(address)
+    if not devices:
+        if address:
+            raise DeviceError(f"no Bluetooth device at {address}")
+        raise DeviceError("no Luxafor Dot found — pair it in the Bluetooth panel first")
+    return devices[0]
+
+
+def snapshot(info: dict | None, state: dict, error: str = "") -> dict:
+    info = info or {}
+    hex_color = str(state.get("hex") or "#000000")
+    return {
+        "ok": error == "",
+        "connected": bool(info.get("connected")),
+        "paired": bool(info.get("paired")),
+        "address": info.get("address") or state.get("address") or "",
+        "name": info.get("name") or state.get("name") or "",
+        "hex": hex_color,
+        "mode": state.get("mode") or ("off" if hex_color == "#000000" else "solid"),
+        "preset": state.get("preset") or "",
+        "brightness": int(state.get("brightness") or 100),
+        "error": error,
+    }
+
+
+def emit(payload: dict, code: int = 0) -> None:
+    sys.stdout.write(json.dumps(payload) + "\n")
+    sys.stdout.flush()
+    raise SystemExit(code)
+
+
+def apply_command(args: argparse.Namespace) -> dict:
+    state = load_state()
+    brightness = args.brightness if args.brightness is not None else int(state.get("brightness") or 100)
+    brightness = max(1, min(100, int(brightness)))
+    led = LED_ALL
+    info = None
+    try:
+        info = pick_device(args.address)
+    except DeviceError:
+        if args.cmd == "status":
+            payload = snapshot(None, state, "no Luxafor Dot found")
+            payload["ok"] = True
+            payload["error"] = "no Luxafor Dot found"
+            return payload
+        raise
+
+    if args.cmd == "status":
+        if getattr(args, "connect", False) and not info.get("connected"):
+            info = ensure_connected(info)
+        merged = dict(state)
+        merged["address"] = info.get("address") or merged.get("address")
+        merged["name"] = info.get("name") or merged.get("name")
+        merged["brightness"] = brightness
+        save_state(merged)
+        return snapshot(info, merged)
+
+    if args.cmd == "connect":
+        info = ensure_connected(info)
+        merged = dict(state)
+        merged["address"] = info.get("address")
+        merged["name"] = info.get("name")
+        save_state(merged)
+        return snapshot(info, merged)
+
+    info = ensure_connected(info)
+
+    preset = ""
+    mode = "solid"
+    rgb = parse_color(state.get("hex") or "#000000")
+
+    if args.cmd in ("set", "fade", "strobe"):
+        color_arg = args.color
+        if color_arg.lower() in PRESETS:
+            preset = color_arg.lower()
+            if preset in ("free",):
+                preset = "available"
+            if preset in ("dnd",):
+                preset = "busy"
+            color_arg = PRESETS[color_arg.lower()][0]
+            if preset == "off":
+                mode = "off"
+        rgb = parse_color(color_arg)
+        if args.cmd == "strobe":
+            mode = "strobe"
+        elif args.cmd == "fade":
+            mode = "fade"
+        elif rgb == (0, 0, 0):
+            mode = "off"
+        scaled = (0, 0, 0) if mode == "off" else scale_rgb(rgb, brightness)
+        if args.cmd == "fade":
+            packet = packet_fade(scaled, args.speed, led)
+        elif args.cmd == "strobe":
+            packet = packet_strobe(scaled, args.speed, args.repeat, led)
+        else:
+            packet = packet_solid(scaled, led)
+        write_packet(info, packet)
+    elif args.cmd == "off":
+        mode = "off"
+        preset = "off"
+        rgb = (0, 0, 0)
+        write_packet(info, packet_solid(rgb, led))
+    elif args.cmd == "pattern":
+        key = args.pattern.lower()
+        if key not in PATTERNS:
+            raise DeviceError("unknown pattern: " + args.pattern)
+        mode = "pattern"
+        preset = key
+        write_packet(info, packet_pattern(PATTERNS[key], args.repeat))
+    elif args.cmd == "basic":
+        key = args.color.lower()
+        if key not in BASIC_LETTERS:
+            raise DeviceError("basic color must be red, green, blue, cyan, magenta, yellow, white, or off")
+        letter = BASIC_LETTERS[key]
+        mode = "off" if key == "off" else "solid"
+        preset = "off" if key == "off" else key
+        rgb = NAMED_COLORS[key]
+        write_packet(info, packet_basic(letter))
+    else:
+        raise DeviceError("unknown command")
+
+    merged = {
+        "address": info.get("address"),
+        "name": info.get("name"),
+        "hex": to_hex(rgb),
+        "mode": mode,
+        "preset": preset,
+        "brightness": brightness,
+    }
+    save_state(merged)
+    return snapshot(info, merged)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Control a Luxafor Dot over Bluetooth")
+    parser.add_argument("--address", default="", help="Bluetooth address; default is the paired LUX DOT")
+    parser.add_argument("--brightness", type=int, default=None, help="1-100, scales RGB on solid/fade/strobe")
+    sub = parser.add_subparsers(dest="cmd")
+
+    status = sub.add_parser("status", help="Show connection and last color")
+    status.add_argument("--connect", action="store_true")
+
+    sub.add_parser("connect", help="Connect the paired Dot")
+
+    set_cmd = sub.add_parser("set", help="Set a solid color or presence preset")
+    set_cmd.add_argument("color")
+
+    fade = sub.add_parser("fade", help="Fade to a color")
+    fade.add_argument("color")
+    fade.add_argument("--speed", type=int, default=20)
+
+    strobe = sub.add_parser("strobe", help="Blink a color")
+    strobe.add_argument("color")
+    strobe.add_argument("--speed", type=int, default=20)
+    strobe.add_argument("--repeat", type=int, default=0)
+
+    pattern = sub.add_parser("pattern", help="Play a built-in pattern")
+    pattern.add_argument("pattern")
+    pattern.add_argument("--repeat", type=int, default=0)
+
+    off = sub.add_parser("off", help="Turn the light off")
+    off.add_argument("unused", nargs="?")
+
+    basic = sub.add_parser("basic", help="Simple letter color (R/G/B/C/M/Y/W/O)")
+    basic.add_argument("color")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.cmd:
+        args.cmd = "status"
+    try:
+        payload = apply_command(args)
+    except DeviceError as exc:
+        state = load_state()
+        emit(snapshot(None, state, str(exc)), 1)
+    except ValueError as exc:
+        state = load_state()
+        emit(snapshot(None, state, str(exc)), 1)
+    emit(payload, 0 if payload.get("ok") else 1)
+
+
+if __name__ == "__main__":
+    main()

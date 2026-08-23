@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">
+  <rect width="960" height="540" fill="#1b1b1f"/>
+  <rect x="70" y="30" width="420" height="480" rx="18" fill="#25252b" stroke="#3a3a42"/>
+  <circle cx="140" cy="92" r="20" fill="#22c55e"/>
+  <circle cx="140" cy="92" r="24" fill="none" stroke="#22c55e" stroke-width="3"/>
+  <text x="175" y="88" fill="#e8e8ed" font-family="sans-serif" font-size="22" font-weight="700">LUX DOT</text>
+  <text x="175" y="110" fill="#8a8a94" font-family="sans-serif" font-size="12">CONNECTED</text>
+  <rect x="300" y="72" width="130" height="32" rx="8" fill="none" stroke="#5a5a64"/>
+  <text x="325" y="94" fill="#b8b8c0" font-family="sans-serif" font-size="13">Available</text>
+  <text x="100" y="150" fill="#8a8a94" font-family="sans-serif" font-size="11" font-weight="700">PRESENCE</text>
+  <rect x="100" y="168" width="110" height="40" rx="8" fill="#2e2e35"/>
+  <circle cx="118" cy="188" r="5" fill="#22c55e"/>
+  <text x="132" y="193" fill="#e8e8ed" font-family="sans-serif" font-size="13">Available</text>
+  <rect x="222" y="168" width="110" height="40" rx="8" fill="#2e2e35"/>
+  <circle cx="240" cy="188" r="5" fill="#ef4444"/>
+  <text x="254" y="193" fill="#b8b8c0" font-family="sans-serif" font-size="13">Busy</text>
+  <rect x="344" y="168" width="110" height="40" rx="8" fill="#2e2e35"/>
+  <circle cx="362" cy="188" r="5" fill="#f59e0b"/>
+  <text x="376" y="193" fill="#b8b8c0" font-family="sans-serif" font-size="13">Away</text>
+  <text x="100" y="240" fill="#8a8a94" font-family="sans-serif" font-size="11" font-weight="700">COLOR</text>
+  <circle cx="118" cy="270" r="8" fill="#ef4444"/>
+  <circle cx="148" cy="270" r="8" fill="#f97316"/>
+  <circle cx="178" cy="270" r="8" fill="#f59e0b"/>
+  <circle cx="208" cy="270" r="8" fill="#22c55e"/>
+  <circle cx="238" cy="270" r="8" fill="#14b8a6"/>
+  <circle cx="268" cy="270" r="8" fill="#3b82f6"/>
+  <circle cx="298" cy="270" r="8" fill="#a855f7"/>
+  <circle cx="328" cy="270" r="8" fill="#ec4899"/>
+  <text x="100" y="320" fill="#8a8a94" font-family="sans-serif" font-size="11" font-weight="700">EFFECTS</text>
+  <rect x="100" y="338" width="110" height="40" rx="8" fill="#2e2e35"/>
+  <text x="128" y="364" fill="#b8b8c0" font-family="sans-serif" font-size="13">Blink</text>
+  <rect x="222" y="338" width="110" height="40" rx="8" fill="#2e2e35"/>
+  <text x="240" y="364" fill="#b8b8c0" font-family="sans-serif" font-size="13">Rainbow</text>
+  <rect x="344" y="338" width="110" height="40" rx="8" fill="#2e2e35"/>
+  <text x="362" y="364" fill="#b8b8c0" font-family="sans-serif" font-size="13">Police</text>
+</svg>
