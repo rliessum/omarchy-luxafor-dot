@@ -15,12 +15,25 @@ that the widget finds it by name.
 omarchy plugin add https://github.com/rliessum/omarchy-luxafor-dot.git --enable
 ```
 
-Needs system Python with `python-dbus` (`/usr/bin/python3` on Omarchy). Saved
-plugin files reload automatically. If the lamp does not appear:
+Dependencies (already present on a typical Omarchy install):
+
+- BlueZ (`bluetoothctl`)
+- `/usr/bin/python3` with `python-dbus` and `python-gobject`
+
+Saved plugin files reload automatically. If the lamp does not appear:
 
 ```sh
 omarchy-shell shell rescanPlugins
 ```
+
+## Remove
+
+```sh
+omarchy plugin remove io.github.rliessum.luxafor-dot
+```
+
+That only removes the plugin. It does not unpair the Dot or change other
+Bluetooth settings.
 
 ## Use
 
@@ -42,11 +55,11 @@ In the panel:
 ### IPC
 
 ```sh
-omarchy-shell luxafor.dot preset busy
-omarchy-shell luxafor.dot preset available
-omarchy-shell luxafor.dot set '#3b82f6'
-omarchy-shell luxafor.dot off
-omarchy-shell luxafor.dot strobe red
+omarchy-shell io.github.rliessum.luxafor-dot preset busy
+omarchy-shell io.github.rliessum.luxafor-dot preset available
+omarchy-shell io.github.rliessum.luxafor-dot set '#3b82f6'
+omarchy-shell io.github.rliessum.luxafor-dot off
+omarchy-shell io.github.rliessum.luxafor-dot strobe red
 ```
 
 ### CLI
@@ -54,12 +67,12 @@ omarchy-shell luxafor.dot strobe red
 The helper is the same process the panel runs:
 
 ```sh
-~/.config/omarchy/plugins/luxafor.dot/bin/luxafor-dot status
-~/.config/omarchy/plugins/luxafor.dot/bin/luxafor-dot set busy
-~/.config/omarchy/plugins/luxafor.dot/bin/luxafor-dot set '#22c55e'
-~/.config/omarchy/plugins/luxafor.dot/bin/luxafor-dot strobe red --repeat 5
-~/.config/omarchy/plugins/luxafor.dot/bin/luxafor-dot pattern rainbow
-~/.config/omarchy/plugins/luxafor.dot/bin/luxafor-dot off
+~/.config/omarchy/plugins/io.github.rliessum.luxafor-dot/bin/luxafor-dot status
+~/.config/omarchy/plugins/io.github.rliessum.luxafor-dot/bin/luxafor-dot set busy
+~/.config/omarchy/plugins/io.github.rliessum.luxafor-dot/bin/luxafor-dot set '#22c55e'
+~/.config/omarchy/plugins/io.github.rliessum.luxafor-dot/bin/luxafor-dot strobe red --repeat 5
+~/.config/omarchy/plugins/io.github.rliessum.luxafor-dot/bin/luxafor-dot pattern rainbow
+~/.config/omarchy/plugins/io.github.rliessum.luxafor-dot/bin/luxafor-dot off
 ```
 
 Last colour is stored in `~/.local/state/omarchy/luxafor-dot.json`. The device
@@ -71,3 +84,7 @@ that succeeded.
 Service `00001234-0000-1000-8000-00805f9b34fb`, write characteristic
 `00001235-…`. Payloads are the public Luxafor USB HID commands without a
 report id: `01 FF R G B` for a solid colour on every LED.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

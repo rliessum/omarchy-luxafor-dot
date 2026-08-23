@@ -8,8 +8,8 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "luxafor.dot"
-  ipcTarget: "luxafor.dot"
+  moduleName: "io.github.rliessum.luxafor-dot"
+  ipcTarget: "io.github.rliessum.luxafor-dot"
   manageIpc: false
 
   readonly property color foreground: bar ? bar.foreground : Color.foreground
