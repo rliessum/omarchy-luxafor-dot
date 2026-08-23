@@ -89,19 +89,13 @@ Item {
   function setColor(color, presetId) {
     var value = String(color || "").trim()
     if (!value) return
-    if (presetId) {
-      status = Object.assign({}, status, {
-        hex: Model.normalizeHex(value),
-        preset: String(presetId),
-        mode: Model.hexIsOff(value) ? "off" : "solid"
-      })
-    } else {
-      status = Object.assign({}, status, {
-        hex: Model.normalizeHex(value),
-        preset: "",
-        mode: Model.hexIsOff(value) ? "off" : "solid"
-      })
-    }
+    var preset = presetId ? Model.presetById(presetId) : null
+    var shown = preset ? preset.hex : Model.normalizeHex(value)
+    status = Object.assign({}, status, {
+      hex: shown,
+      preset: preset ? preset.id : "",
+      mode: Model.hexIsOff(shown) ? "off" : "solid"
+    })
     enqueue(["set", value])
   }
 
@@ -172,5 +166,6 @@ Item {
   Component.onCompleted: {
     var n = parseInt(setting("brightness", 100), 10)
     if (isFinite(n)) brightness = Math.max(10, Math.min(100, n))
+    connectDevice()
   }
 }

@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -172,7 +173,9 @@ def looks_like_luxafor(name: str, uuids: list[str]) -> bool:
 
 
 class DeviceError(RuntimeError):
-    pass
+    def __init__(self, message: str, info: dict | None = None):
+        super().__init__(message)
+        self.info = info
 
 
 def _bluez():
@@ -240,32 +243,72 @@ def _wait_flags(bus, path, timeout: float) -> dict:
             "paired": bool(all_props.get("Paired")),
             "uuids": [str(u) for u in all_props.get("UUIDs", [])],
         }
-        if last["connected"] and last["servicesResolved"]:
+        if last["connected"]:
             return last
         time.sleep(0.15)
     return last
 
 
-def ensure_connected(info: dict, timeout: float = 12.0) -> dict:
-    import dbus  # type: ignore
+def _refresh_device(address: str) -> dict:
+    devices = discover(address)
+    if not devices:
+        raise DeviceError(f"no Bluetooth device at {address}")
+    return devices[0]
 
+
+def _bluetoothctl_connect(address: str, timeout: float) -> str:
+    try:
+        proc = subprocess.run(
+            ["bluetoothctl", "connect", address],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except FileNotFoundError as exc:
+        raise DeviceError("bluetoothctl is not installed") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise DeviceError("connect timed out") from exc
+    return (proc.stdout or "") + (proc.stderr or "")
+
+
+def ensure_connected(info: dict, timeout: float = 12.0) -> dict:
     dbus, bus, _objects = _bluez()
     path = info["path"]
-    if info.get("connected") and info.get("servicesResolved"):
-        return info
-    dev = dbus.Interface(bus.get_object("org.bluez", path), "org.bluez.Device1")
-    try:
-        dev.Connect()
-    except Exception as exc:
-        message = str(exc)
-        if "Already Connected" not in message and "In Progress" not in message:
-            raise DeviceError(f"failed to connect: {exc}") from exc
-    waited = _wait_flags(bus, path, timeout)
-    if not waited.get("connected"):
-        raise DeviceError("Luxafor Dot is paired but did not connect")
-    info.update(waited)
-    info["path"] = path
-    return info
+    address = info.get("address") or ""
+    if info.get("connected"):
+        waited = _wait_flags(bus, path, min(4.0, timeout))
+        if waited.get("connected"):
+            info.update(waited)
+            info["path"] = path
+            return info
+
+    # dbus-python Device.Connect() without a GLib loop aborts LE links with
+    # le-connection-abort-by-local, especially while the adapter is scanning.
+    # bluetoothctl drives the same D-Bus API with a main loop and succeeds.
+    last_out = ""
+    deadline = time.time() + timeout
+    attempts = 0
+    while time.time() < deadline and attempts < 4:
+        attempts += 1
+        last_out = _bluetoothctl_connect(address, max(4.0, deadline - time.time()))
+        waited = _wait_flags(bus, path, 3.0)
+        if waited.get("connected"):
+            info.update(waited)
+            info["path"] = path
+            return info
+        current = _refresh_device(address)
+        info.update(current)
+        path = info["path"]
+        if current.get("connected"):
+            return info
+        time.sleep(0.6)
+
+    snippet = " ".join(last_out.split())[-240:]
+    raise DeviceError(
+        "Luxafor Dot is paired but did not connect"
+        + (f" ({snippet})" if snippet else ""),
+        info=info,
+    )
 
 
 def find_write_char(dev_path: str):
@@ -288,18 +331,26 @@ def write_packet(info: dict, packet: list[int]) -> None:
     import dbus  # type: ignore
 
     info = ensure_connected(info)
-    char = find_write_char(info["path"])
-    if char is None:
-        # Characteristics sometimes lag ServicesResolved by a beat.
-        time.sleep(0.4)
+    last_error = None
+    for attempt in range(3):
         char = find_write_char(info["path"])
-    if char is None:
-        raise DeviceError("Luxafor Dot connected but has no control characteristic")
-    payload = dbus.Array([dbus.Byte(b) for b in packet], signature="y")
-    try:
-        char.WriteValue(payload, {})
-    except Exception as exc:
-        raise DeviceError(f"write failed: {exc}") from exc
+        if char is None:
+            time.sleep(0.35)
+            continue
+        payload = dbus.Array([dbus.Byte(b) for b in packet], signature="y")
+        try:
+            char.WriteValue(payload, {})
+            return
+        except Exception as exc:
+            last_error = exc
+            message = str(exc)
+            if "Not connected" in message or "InProgress" in message or "Failed" in message:
+                info = ensure_connected(_refresh_device(info.get("address") or ""), timeout=8.0)
+                continue
+            raise DeviceError(f"write failed: {exc}", info=info) from exc
+    if last_error:
+        raise DeviceError(f"write failed: {last_error}", info=info)
+    raise DeviceError("Luxafor Dot connected but has no control characteristic", info=info)
 
 
 def pick_device(address: str) -> dict:
@@ -481,7 +532,7 @@ def main(argv: list[str] | None = None) -> None:
         payload = apply_command(args)
     except DeviceError as exc:
         state = load_state()
-        emit(snapshot(None, state, str(exc)), 1)
+        emit(snapshot(getattr(exc, "info", None), state, str(exc)), 1)
     except ValueError as exc:
         state = load_state()
         emit(snapshot(None, state, str(exc)), 1)
