@@ -133,9 +133,10 @@ Panel {
         height: width
         radius: width / 2
         color: root.isOff ? "transparent" : root.lightColor
-        opacity: root.connected ? 1 : 0.4
         border.width: Math.max(1, Math.round(width * 0.12))
-        border.color: root.isOff ? root.foreground : Qt.rgba(root.lightColor.r, root.lightColor.g, root.lightColor.b, 0.95)
+        border.color: root.isOff
+          ? (root.connected ? root.foreground : root.dim)
+          : Qt.rgba(root.lightColor.r, root.lightColor.g, root.lightColor.b, root.connected ? 0.95 : 0.55)
       }
     }
   }

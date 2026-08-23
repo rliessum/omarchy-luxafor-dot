@@ -138,16 +138,14 @@ function hexFromHueSat(hue, saturation) {
 
 function statusLabel(state) {
   if (!state) return "Searching"
-  if (state.connected) {
-    if (state.preset) {
-      var preset = presetById(state.preset)
-      if (preset) return preset.label
-    }
-    if (state.mode === "strobe") return "Blinking"
-    if (state.mode === "pattern") return "Pattern"
-    if (hexIsOff(state.hex)) return "Off"
-    return "On"
+  if (state.preset) {
+    var preset = presetById(state.preset)
+    if (preset) return preset.label
   }
+  if (state.mode === "strobe") return "Blinking"
+  if (state.mode === "pattern") return "Pattern"
+  if (!hexIsOff(state.hex)) return "On"
+  if (state.connected) return "Off"
   if (state.paired || state.address) return "Disconnected"
   return "Not found"
 }
