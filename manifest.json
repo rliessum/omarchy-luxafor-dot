@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.rliessum.luxafor-dot",
   "name": "Luxafor Dot",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Richard van Liessum",
   "license": "MIT",
   "description": "Control a Luxafor Dot busy light from the Omarchy bar over Bluetooth.",

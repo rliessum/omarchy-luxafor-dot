@@ -6,9 +6,9 @@ The Dot speaks a tiny command UART on:
   write   00001235-0000-1000-8000-00805f9b34fb  (write-without-response)
   notify  00001236-0000-1000-8000-00805f9b34fb  (ASCII status + CR)
 
-The write payload is the same HID command the USB Flag uses, without a
-report id. A leading 0x00 byte is the simple-color (letter) form; 0x01 is
-solid RGB; 0x02 fade; 0x03 strobe; 0x06 built-in pattern.
+Solid colour on BLE is ``[0xA1, LED, R, G, B]`` (LED ``0xFF`` = all).
+USB HID ``0x01`` frames are ignored. Subscribe to the notify characteristic
+before writing.
 """
 
 from __future__ import annotations
@@ -141,18 +141,14 @@ def packet_solid(rgb: tuple[int, int, int], led: int = LED_ALL) -> list[int]:
 
 
 def packets_for_rgb(rgb: tuple[int, int, int]) -> list[list[int]]:
-    """Frames the Dot actually ACKs over BLE.
+    """BLE solid-colour frames.
 
-    HID-style 0x01 frames return ASCII ``0\\r`` (ignored). First-byte
-    ``0xA0..0xAF`` returns ``1\\r``. Send both LEDs plus the HID form.
+    ``[0xA1, LED, R, G, B]``. Omitting LED makes R the LED id, so
+    ``#ff0000`` becomes all-LEDs-off. Send twice.
     """
     r, g, b = rgb
-    return [
-        [0xA1, r, g, b],
-        [0x00, 0x01, 0xFF, r, g, b, 0, 0, 0],
-        [0x01, 0x01, r, g, b, 0, 0],
-        [0x01, 0x02, r, g, b, 0, 0],
-    ]
+    frame = [0xA1, LED_ALL, r, g, b]
+    return [frame, list(frame)]
 
 
 def packet_fade(rgb: tuple[int, int, int], speed: int, led: int = LED_ALL) -> list[int]:
@@ -350,20 +346,36 @@ def ensure_connected(info: dict, timeout: float = 16.0) -> dict:
     )
 
 
-def find_write_char(dev_path: str):
+def find_gatt_char(dev_path: str, uuid: str):
     import dbus  # type: ignore
 
     dbus, bus, objects = _bluez()
+    wanted = uuid.lower()
     for path, ifaces in objects.items():
         if not str(path).startswith(dev_path + "/"):
             continue
         char = ifaces.get("org.bluez.GattCharacteristic1")
         if not char:
             continue
-        if str(char.get("UUID") or "").lower() == WRITE_UUID:
+        if str(char.get("UUID") or "").lower() == wanted:
             obj = bus.get_object("org.bluez", str(path))
             return dbus.Interface(obj, "org.bluez.GattCharacteristic1")
     return None
+
+
+def find_write_char(dev_path: str):
+    return find_gatt_char(dev_path, WRITE_UUID)
+
+
+def start_notify(info: dict) -> None:
+    char = find_gatt_char(info["path"], NOTIFY_UUID)
+    if char is None:
+        return
+    try:
+        char.StartNotify()
+        _pump(0.15)
+    except Exception:
+        return
 
 
 def write_packet(info: dict, packet: list[int]) -> None:
@@ -371,6 +383,7 @@ def write_packet(info: dict, packet: list[int]) -> None:
 
     _ensure_glib()
     info = ensure_connected(info)
+    start_notify(info)
     last_error = None
     for attempt in range(5):
         char = find_write_char(info["path"])
@@ -379,8 +392,8 @@ def write_packet(info: dict, packet: list[int]) -> None:
             continue
         payload = dbus.Array([dbus.Byte(b) for b in packet], signature="y")
         try:
-            char.WriteValue(payload, {})
-            _pump(0.08)
+            char.WriteValue(payload, {"type": "command"})
+            _pump(0.12)
             return
         except Exception as exc:
             last_error = exc
@@ -392,6 +405,7 @@ def write_packet(info: dict, packet: list[int]) -> None:
                 ) from exc
             if "Not connected" in message or "InProgress" in message or "Failed" in message:
                 info = ensure_connected(_refresh_device(info.get("address") or ""), timeout=10.0)
+                start_notify(info)
                 continue
             raise DeviceError(f"write failed: {exc}", info=info) from exc
     if last_error:
@@ -402,6 +416,7 @@ def write_packet(info: dict, packet: list[int]) -> None:
 def write_rgb(info: dict, rgb: tuple[int, int, int]) -> dict:
     for packet in packets_for_rgb(rgb):
         write_packet(info, packet)
+        _pump(0.15)
         info = _refresh_device(info.get("address") or "")
     return info
 

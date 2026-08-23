@@ -82,8 +82,9 @@ that succeeded.
 ## Protocol
 
 Service `00001234-0000-1000-8000-00805f9b34fb`, write characteristic
-`00001235-…`. Payloads are the public Luxafor USB HID commands without a
-report id: `01 FF R G B` for a solid colour on every LED.
+`00001235-…` (write-without-response), notify `00001236-…`. Solid colour is
+`A1 FF R G B` (command `0xA1`, all LEDs, then RGB). USB HID `01 FF R G B`
+is ignored on the Dot. Enable notifications before writing.
 
 ## License
 
