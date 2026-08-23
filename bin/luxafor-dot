@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -75,26 +76,156 @@ BASIC_LETTERS = {
 }
 
 
+STATE_MAX_BYTES = 4096
+MAX_STATE_KEYS = 16
+MAX_NAME = 64
+MAX_ADDRESS = 32
+MAX_ERROR = 240
+MAX_PATH = 256
+MAX_MODE = 16
+MAX_PRESET = 32
+MAX_DEVICES = 8
+MAX_UUIDS = 8
+ALLOWED_MODES = {"", "solid", "off", "strobe", "fade", "pattern"}
+
+
 def state_path() -> Path:
     root = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     return Path(root) / "omarchy" / "luxafor-dot.json"
 
 
+def clip_text(value: object, limit: int) -> str:
+    text = str(value or "")
+    if len(text) > limit:
+        return text[:limit]
+    return text
+
+
+def display_text(value: object, limit: int) -> str:
+    chars = []
+    for ch in clip_text(value, limit):
+        chars.append(ch if ch.isprintable() else " ")
+    return "".join(chars).strip()
+
+
+def sanitize_state(data: object) -> dict:
+    if not isinstance(data, dict) or len(data) > MAX_STATE_KEYS:
+        return {}
+    hex_color = "#000000"
+    try:
+        hex_color = to_hex(parse_hex_color(str(data.get("hex") or "#000000")))
+    except (TypeError, ValueError):
+        pass
+    try:
+        brightness = max(1, min(100, int(data.get("brightness") or 100)))
+    except (TypeError, ValueError):
+        brightness = 100
+    mode = clip_text(data.get("mode"), MAX_MODE)
+    if mode not in ALLOWED_MODES:
+        mode = "solid" if hex_color != "#000000" else "off"
+    return {
+        "address": clip_text(data.get("address"), MAX_ADDRESS),
+        "name": display_text(data.get("name"), MAX_NAME),
+        "hex": hex_color,
+        "mode": mode,
+        "preset": clip_text(data.get("preset"), MAX_PRESET),
+        "brightness": brightness,
+    }
+
+
+def _state_dir_fd() -> int:
+    directory = state_path().parent
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(directory, 0o700)
+    except OSError:
+        pass
+    return os.open(str(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+
+
 def load_state() -> dict:
     path = state_path()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        dir_fd = _state_dir_fd()
+    except OSError:
         return {}
-    return data if isinstance(data, dict) else {}
+    try:
+        fd = os.open(path.name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except FileNotFoundError:
+        os.close(dir_fd)
+        return {}
+    except OSError:
+        os.close(dir_fd)
+        return {}
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > STATE_MAX_BYTES:
+            return {}
+        raw = os.read(fd, STATE_MAX_BYTES + 1)
+    except OSError:
+        return {}
+    finally:
+        os.close(fd)
+        os.close(dir_fd)
+    if len(raw) > STATE_MAX_BYTES:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError):
+        return {}
+    return sanitize_state(data)
 
 
 def save_state(data: dict) -> None:
     path = state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    encoded = (json.dumps(sanitize_state(data), indent=2) + "\n").encode("utf-8")
+    if len(encoded) > STATE_MAX_BYTES:
+        return
+    try:
+        dir_fd = _state_dir_fd()
+    except OSError:
+        return
+    fd = -1
+    tmp_name = ""
+    try:
+        for _ in range(16):
+            candidate = ".luxafor-dot." + os.urandom(8).hex() + ".tmp"
+            try:
+                fd = os.open(
+                    candidate,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    0o600,
+                    dir_fd=dir_fd,
+                )
+                tmp_name = candidate
+                break
+            except FileExistsError:
+                continue
+        if fd < 0 or not tmp_name:
+            raise OSError("could not create state temp file")
+        os.fchmod(fd, 0o600)
+        written = 0
+        while written < len(encoded):
+            n = os.write(fd, encoded[written:])
+            if n <= 0:
+                raise OSError("short write")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        os.replace(tmp_name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        tmp_name = ""
+    except OSError:
+        return
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if tmp_name:
+            try:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            except OSError:
+                pass
+        os.close(dir_fd)
 
 
 def parse_hex_color(value: str) -> tuple[int, int, int]:
@@ -202,14 +333,15 @@ def _bluez():
 
 
 def _device_props(iface) -> dict:
+    uuids = [clip_text(u, 64) for u in list(iface.get("UUIDs", []))[:MAX_UUIDS]]
     return {
         "path": "",
-        "address": str(iface.get("Address") or ""),
-        "name": str(iface.get("Name") or iface.get("Alias") or ""),
+        "address": clip_text(iface.get("Address"), MAX_ADDRESS),
+        "name": display_text(iface.get("Name") or iface.get("Alias"), MAX_NAME),
         "paired": bool(iface.get("Paired")),
         "connected": bool(iface.get("Connected")),
         "trusted": bool(iface.get("Trusted")),
-        "uuids": [str(u) for u in iface.get("UUIDs", [])],
+        "uuids": uuids,
         "servicesResolved": bool(iface.get("ServicesResolved")),
     }
 
@@ -223,15 +355,17 @@ def discover(address: str = "") -> list[dict]:
         if not iface:
             continue
         info = _device_props(iface)
-        info["path"] = str(path)
+        info["path"] = clip_text(path, MAX_PATH)
         if wanted:
             if normalize_address(info["address"]) == wanted:
                 found.append(info)
             continue
         if looks_like_luxafor(info["name"], info["uuids"]):
             found.append(info)
+        if len(found) >= MAX_DEVICES:
+            break
     found.sort(key=lambda d: (not d["connected"], not d["paired"], d["address"]))
-    return found
+    return found[:MAX_DEVICES]
 
 
 _GLIB_READY = False
@@ -272,10 +406,10 @@ def _wait_flags(bus, path, timeout: float, need_services: bool = False) -> dict:
         last = {
             "connected": bool(all_props.get("Connected")),
             "servicesResolved": bool(all_props.get("ServicesResolved")),
-            "name": str(all_props.get("Name") or all_props.get("Alias") or ""),
-            "address": str(all_props.get("Address") or ""),
+            "name": display_text(all_props.get("Name") or all_props.get("Alias"), MAX_NAME),
+            "address": clip_text(all_props.get("Address"), MAX_ADDRESS),
             "paired": bool(all_props.get("Paired")),
-            "uuids": [str(u) for u in all_props.get("UUIDs", [])],
+            "uuids": [clip_text(u, 64) for u in list(all_props.get("UUIDs", []))[:MAX_UUIDS]],
         }
         if last["connected"] and (last["servicesResolved"] or not need_services):
             return last
@@ -432,18 +566,19 @@ def pick_device(address: str) -> dict:
 
 def snapshot(info: dict | None, state: dict, error: str = "") -> dict:
     info = info or {}
-    hex_color = str(state.get("hex") or "#000000")
+    state = sanitize_state(state)
+    hex_color = state.get("hex") or "#000000"
     return {
         "ok": error == "",
         "connected": bool(info.get("connected")),
         "paired": bool(info.get("paired")),
-        "address": info.get("address") or state.get("address") or "",
-        "name": info.get("name") or state.get("name") or "",
+        "address": clip_text(info.get("address") or state.get("address"), MAX_ADDRESS),
+        "name": display_text(info.get("name") or state.get("name"), MAX_NAME),
         "hex": hex_color,
         "mode": state.get("mode") or ("off" if hex_color == "#000000" else "solid"),
-        "preset": state.get("preset") or "",
+        "preset": clip_text(state.get("preset"), MAX_PRESET),
         "brightness": int(state.get("brightness") or 100),
-        "error": error,
+        "error": display_text(error, MAX_ERROR),
     }
 
 
@@ -455,6 +590,8 @@ def emit(payload: dict, code: int = 0) -> None:
 
 def apply_command(args: argparse.Namespace) -> dict:
     state = load_state()
+    if args.address:
+        args.address = clip_text(normalize_address(args.address), MAX_ADDRESS)
     brightness = args.brightness if args.brightness is not None else int(state.get("brightness") or 100)
     brightness = max(1, min(100, int(brightness)))
     led = LED_ALL

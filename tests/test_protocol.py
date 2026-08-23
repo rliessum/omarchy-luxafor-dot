@@ -1,7 +1,9 @@
 #!/usr/bin/python3
 """Packet-builder tests. No Bluetooth needed."""
 
+import os
 import sys
+import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -72,6 +74,85 @@ class ProtocolTests(unittest.TestCase):
 
     def test_to_hex(self):
         self.assertEqual(mod.to_hex((239, 68, 68)), "#ef4444")
+
+
+class StateSafetyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.old = os.environ.get("XDG_STATE_HOME")
+        os.environ["XDG_STATE_HOME"] = self.temp.name
+
+    def tearDown(self):
+        if self.old is None:
+            os.environ.pop("XDG_STATE_HOME", None)
+        else:
+            os.environ["XDG_STATE_HOME"] = self.old
+        self.temp.cleanup()
+
+    def test_roundtrip_known_fields(self):
+        mod.save_state({
+            "address": "C8:5F:FC:BE:A1:52",
+            "name": "LUX DOT 52A1BE",
+            "hex": "#ef4444",
+            "mode": "solid",
+            "preset": "busy",
+            "brightness": 80,
+            "injected": "nope",
+        })
+        data = mod.load_state()
+        self.assertEqual(data["hex"], "#ef4444")
+        self.assertEqual(data["preset"], "busy")
+        self.assertEqual(data["brightness"], 80)
+        self.assertNotIn("injected", data)
+
+    def test_load_rejects_symlink(self):
+        directory = Path(self.temp.name) / "omarchy"
+        directory.mkdir(parents=True)
+        victim = Path(self.temp.name) / "victim.json"
+        victim.write_text('{"hex":"#ffffff","name":"from-symlink"}', encoding="utf-8")
+        (directory / "luxafor-dot.json").symlink_to(victim)
+        self.assertEqual(mod.load_state(), {})
+
+    def test_load_rejects_oversize(self):
+        directory = Path(self.temp.name) / "omarchy"
+        directory.mkdir(parents=True)
+        (directory / "luxafor-dot.json").write_bytes(b"{" + b"\"a\":" * 3000 + b"1}")
+        self.assertEqual(mod.load_state(), {})
+
+    def test_save_does_not_follow_fixed_tmp_symlink(self):
+        directory = Path(self.temp.name) / "omarchy"
+        directory.mkdir(parents=True)
+        victim = Path(self.temp.name) / "victim"
+        victim.write_text("keep\n", encoding="utf-8")
+        (directory / "luxafor-dot.json.tmp").symlink_to(victim)
+        mod.save_state({"hex": "#22c55e", "name": "LUX DOT"})
+        self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
+        loaded = mod.load_state()
+        self.assertEqual(loaded.get("hex"), "#22c55e")
+
+    def test_snapshot_caps_bluez_fields(self):
+        info = {
+            "connected": True,
+            "paired": True,
+            "address": "C8:5F:FC:BE:A1:52" + "EXTRA" * 20,
+            "name": "LUX DOT " + ("A" * 200) + "\x1b[31m",
+        }
+        payload = mod.snapshot(info, {}, "x" * 1000)
+        self.assertLessEqual(len(payload["name"]), mod.MAX_NAME)
+        self.assertLessEqual(len(payload["address"]), mod.MAX_ADDRESS)
+        self.assertLessEqual(len(payload["error"]), mod.MAX_ERROR)
+        self.assertNotIn("\x1b", payload["name"])
+
+
+class QmlSafetyTests(unittest.TestCase):
+    def test_text_sinks_are_plain(self):
+        panel = (Path(__file__).resolve().parents[1] / "Panel.qml").read_text(encoding="utf-8")
+        texts = panel.count("Text {")
+        plains = panel.count("textFormat: Text.PlainText")
+        self.assertGreater(texts, 0)
+        self.assertEqual(texts, plains)
+        self.assertIn("Model.displayName(light.status)", panel)
+        self.assertIn("Model.plainText(light.error, 240)", panel)
 
 
 if __name__ == "__main__":

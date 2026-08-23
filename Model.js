@@ -74,21 +74,38 @@ function rightClickTarget(settingValue, currentPreset) {
   return mapped
 }
 
+function clipText(value, limit) {
+  var text = String(value || "")
+  if (text.length > limit) return text.slice(0, limit)
+  return text
+}
+
+function plainText(value, limit) {
+  var text = clipText(value, limit)
+  return text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim()
+}
+
+function displayName(state) {
+  var name = plainText(state && state.name, 64)
+  return name || "Luxafor Dot"
+}
+
 function parseStatus(raw) {
   try {
-    var parsed = JSON.parse(String(raw || "").trim())
+    var source = clipText(raw, 4096)
+    var parsed = JSON.parse(source.trim())
     if (!parsed || typeof parsed !== "object") return { ok: false }
     return {
       ok: parsed.ok !== false,
       connected: parsed.connected === true,
       paired: parsed.paired === true,
-      address: String(parsed.address || ""),
-      name: String(parsed.name || ""),
+      address: clipText(parsed.address, 32),
+      name: plainText(parsed.name, 64),
       hex: normalizeHex(parsed.hex),
-      mode: String(parsed.mode || ""),
-      preset: String(parsed.preset || ""),
+      mode: clipText(parsed.mode, 16),
+      preset: clipText(parsed.preset, 32),
       brightness: Number(parsed.brightness || 100),
-      error: String(parsed.error || "")
+      error: plainText(parsed.error, 240)
     }
   } catch (e) {
     return { ok: false, error: "invalid helper output" }

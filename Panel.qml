@@ -193,7 +193,7 @@ Panel {
 
           PanelHero {
             width: parent.width
-            title: light.status.name || "Luxafor Dot"
+            title: Model.displayName(light.status)
             meta: Model.heroMeta(light.status)
             detail: Model.statusLabel(light.status)
             foreground: root.foreground
@@ -206,6 +206,7 @@ Panel {
             visible: !root.connected
             width: parent.width
             wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
             text: light.status.paired || light.status.address
               ? "Paired but not connected. Click Connect, or pick a colour to wake it."
               : "No Luxafor Dot found. Pair “LUX DOT” in the Bluetooth panel, then come back here."
@@ -279,6 +280,7 @@ Panel {
             Text {
               anchors.verticalCenter: parent.verticalCenter
               text: "Bright"
+              textFormat: Text.PlainText
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
@@ -321,7 +323,10 @@ Panel {
             width: parent.width
             visible: light.error !== "" && !root.connected
             wrapMode: Text.WordWrap
-            text: light.error
+            textFormat: Text.PlainText
+            maximumLineCount: 3
+            elide: Text.ElideRight
+            text: Model.plainText(light.error, 240)
             color: Color.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
@@ -376,6 +381,7 @@ Panel {
       anchors.rightMargin: Style.space(8)
       anchors.verticalCenter: parent.verticalCenter
       text: chip.preset.label
+      textFormat: Text.PlainText
       elide: Text.ElideRight
       color: chip.selected ? root.foreground : root.dim
       font.family: root.fontFamily
@@ -438,6 +444,7 @@ Panel {
     Text {
       anchors.centerIn: parent
       text: effectChip.effect.label
+      textFormat: Text.PlainText
       color: effectChip.selected ? root.foreground : root.dim
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall

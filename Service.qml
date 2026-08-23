@@ -43,7 +43,7 @@ Item {
   }
 
   function applyStatus(raw) {
-    var parsed = Model.parseStatus(raw)
+    var parsed = Model.parseStatus(Model.clipText(raw, 4096))
     if (!parsed || parsed.ok === undefined) return
     status = parsed
     if (isFinite(parsed.brightness) && parsed.brightness > 0)
@@ -52,7 +52,7 @@ Item {
 
   function extraArgs() {
     var args = []
-    var addr = String(setting("address", "")).trim()
+    var addr = Model.clipText(String(setting("address", "")).trim(), 32)
     if (addr !== "") {
       args.push("--address")
       args.push(addr)
@@ -147,10 +147,12 @@ Item {
     onExited: function(code) {
       root.refreshing = false
       root.sending = false
-      var raw = String(commandStdout.text || "").trim()
+      var raw = Model.clipText(String(commandStdout.text || "").trim(), 4096)
       if (raw) root.applyStatus(raw)
       else if (code !== 0)
-        root.status = Object.assign({}, root.status, { error: String(commandStderr.text || "helper failed").trim() })
+        root.status = Object.assign({}, root.status, {
+          error: Model.plainText(commandStderr.text || "helper failed", 240)
+        })
       Qt.callLater(root.pump)
     }
   }
