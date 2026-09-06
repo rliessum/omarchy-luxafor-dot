@@ -36,6 +36,11 @@ Item {
   }
 
   property var queue: []
+  property string stdoutBuf: ""
+  property string stderrBuf: ""
+  readonly property int maxStdout: 4096
+  readonly property int maxStderr: 1024
+  readonly property int maxQueue: 2
 
   function setting(name, fallback) {
     var value = settings ? settings[name] : undefined
@@ -43,7 +48,7 @@ Item {
   }
 
   function applyStatus(raw) {
-    var parsed = Model.parseStatus(Model.clipText(raw, 4096))
+    var parsed = Model.parseStatus(Model.clipText(raw, root.maxStdout))
     if (!parsed || parsed.ok === undefined) return
     status = parsed
     if (isFinite(parsed.brightness) && parsed.brightness > 0)
@@ -52,7 +57,7 @@ Item {
 
   function extraArgs() {
     var args = []
-    var addr = Model.clipText(String(setting("address", "")).trim(), 32)
+    var addr = Model.coerceAddress(setting("address", ""))
     if (addr !== "") {
       args.push("--address")
       args.push(addr)
@@ -63,17 +68,31 @@ Item {
   }
 
   function enqueue(argv) {
-    queue = queue.concat([argv])
+    if (root.queue.length >= root.maxQueue) {
+      root.queue = root.queue.filter(function(item) { return item[0] !== "status" })
+      if (root.queue.length >= root.maxQueue)
+        root.queue = root.queue.slice(1)
+    }
+    root.queue = root.queue.concat([argv])
     pump()
   }
 
+  function stopHelper() {
+    if (!commandProcess.running) return
+    commandProcess.signal(15)
+    killTimer.start()
+  }
+
   function pump() {
-    if (commandProcess.running || queue.length === 0) return
-    var next = queue[0]
-    queue = queue.slice(1)
+    if (commandProcess.running || root.queue.length === 0) return
+    var next = root.queue[0]
+    root.queue = root.queue.slice(1)
     sending = next[0] !== "status"
     refreshing = true
-    commandProcess.command = ["/usr/bin/python3", helperPath].concat(extraArgs()).concat(next)
+    root.stdoutBuf = ""
+    root.stderrBuf = ""
+    commandProcess.command = ["/usr/bin/python3", "-I", helperPath].concat(extraArgs()).concat(next)
+    watchdog.restart()
     commandProcess.running = true
   }
 
@@ -87,9 +106,9 @@ Item {
   }
 
   function setColor(color, presetId) {
-    var value = String(color || "").trim()
+    var value = Model.coerceColorArg(color)
     if (!value) return
-    var preset = presetId ? Model.presetById(presetId) : null
+    var preset = presetId ? Model.presetById(presetId) : Model.presetById(value)
     var shown = preset ? preset.hex : Model.normalizeHex(value)
     status = Object.assign({}, status, {
       hex: shown,
@@ -110,14 +129,15 @@ Item {
   }
 
   function strobe(color) {
-    var value = String(color || hex || "red")
+    var value = Model.coerceColorArg(color) || Model.coerceColorArg(hex) || "red"
     status = Object.assign({}, status, { mode: "strobe", preset: "" })
     enqueue(["strobe", value, "--repeat", "0", "--speed", "20"])
   }
 
   function pattern(name) {
-    status = Object.assign({}, status, { mode: "pattern", preset: String(name || "") })
-    enqueue(["pattern", String(name || "rainbow")])
+    var key = Model.coercePattern(name) || "rainbow"
+    status = Object.assign({}, status, { mode: "pattern", preset: key })
+    enqueue(["pattern", key])
   }
 
   function off() {
@@ -136,25 +156,63 @@ Item {
   Process {
     id: commandProcess
     running: false
-    stdout: StdioCollector {
-      id: commandStdout
-      waitForEnd: true
+    clearEnvironment: true
+    environment: ({
+      "HOME": null,
+      "PATH": "/usr/bin:/bin",
+      "XDG_RUNTIME_DIR": null,
+      "LANG": "C.UTF-8"
+    })
+    stdout: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) {
+        root.stdoutBuf += chunk
+        if (root.stdoutBuf.length > root.maxStdout) {
+          root.stdoutBuf = ""
+          root.stopHelper()
+        }
+      }
     }
-    stderr: StdioCollector {
-      id: commandStderr
-      waitForEnd: true
+    stderr: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) {
+        root.stderrBuf += chunk
+        if (root.stderrBuf.length > root.maxStderr) {
+          root.stderrBuf = root.stderrBuf.slice(0, root.maxStderr)
+          root.stopHelper()
+        }
+      }
     }
     onExited: function(code) {
+      watchdog.stop()
+      killTimer.stop()
       root.refreshing = false
       root.sending = false
-      var raw = Model.clipText(String(commandStdout.text || "").trim(), 4096)
+      var raw = Model.clipText(String(root.stdoutBuf || "").trim(), root.maxStdout)
+      root.stdoutBuf = ""
+      var err = Model.plainText(root.stderrBuf, 240)
+      root.stderrBuf = ""
       if (raw) root.applyStatus(raw)
       else if (code !== 0)
         root.status = Object.assign({}, root.status, {
-          error: Model.plainText(commandStderr.text || "helper failed", 240)
+          error: err || "helper failed"
         })
       Qt.callLater(root.pump)
     }
+  }
+
+  Timer {
+    id: watchdog
+    interval: 30000
+    repeat: false
+    onTriggered: root.stopHelper()
+  }
+
+  Timer {
+    id: killTimer
+    interval: 2000
+    repeat: false
+    onTriggered: commandProcess.signal(9)
   }
 
   Timer {
@@ -169,5 +227,13 @@ Item {
     var n = parseInt(setting("brightness", 100), 10)
     if (isFinite(n)) brightness = Math.max(10, Math.min(100, n))
     connectDevice()
+  }
+
+  Component.onDestruction: {
+    watchdog.stop()
+    if (commandProcess.running) {
+      commandProcess.signal(15)
+      commandProcess.signal(9)
+    }
   }
 }

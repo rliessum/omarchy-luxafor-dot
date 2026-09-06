@@ -68,12 +68,38 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(mod.scale_rgb((10, 0, 0), 0), (0, 0, 0))
 
     def test_device_match(self):
-        self.assertTrue(mod.looks_like_luxafor("LUX DOT 52A1BE", []))
+        self.assertTrue(mod.looks_like_luxafor("LUX DOT AABBCC", []))
         self.assertTrue(mod.looks_like_luxafor("", [mod.SERVICE_UUID]))
         self.assertFalse(mod.looks_like_luxafor("WH-CH720N", []))
 
     def test_to_hex(self):
         self.assertEqual(mod.to_hex((239, 68, 68)), "#ef4444")
+
+
+class GrammarTests(unittest.TestCase):
+    def test_parse_address(self):
+        self.assertEqual(mod.parse_address("aa-bb-cc-dd-ee-ff"), "AA:BB:CC:DD:EE:FF")
+        with self.assertRaises(ValueError):
+            mod.parse_address("--timeout")
+        with self.assertRaises(ValueError):
+            mod.parse_address("not-a-mac")
+
+    def test_parse_color_rejects_options(self):
+        with self.assertRaises(ValueError):
+            mod.parse_color("-h")
+        with self.assertRaises(ValueError):
+            mod.parse_color("--repeat")
+        with self.assertRaises(ValueError):
+            mod.parse_color("not-a-color")
+
+    def test_display_strips_markup(self):
+        raw = 'LUX DOT <img src="http://127.0.0.1/x">\x1b[31m'
+        cleaned = mod.display_text(raw, 64)
+        self.assertNotIn("<", cleaned)
+        self.assertNotIn(">", cleaned)
+        self.assertNotIn("&", cleaned)
+        self.assertNotIn("\x1b", cleaned)
+        self.assertTrue(cleaned.startswith("LUX DOT"))
 
 
 class StateSafetyTests(unittest.TestCase):
@@ -91,8 +117,8 @@ class StateSafetyTests(unittest.TestCase):
 
     def test_roundtrip_known_fields(self):
         mod.save_state({
-            "address": "C8:5F:FC:BE:A1:52",
-            "name": "LUX DOT 52A1BE",
+            "address": "AA:BB:CC:DD:EE:FF",
+            "name": "LUX DOT AABBCC",
             "hex": "#ef4444",
             "mode": "solid",
             "preset": "busy",
@@ -103,6 +129,7 @@ class StateSafetyTests(unittest.TestCase):
         self.assertEqual(data["hex"], "#ef4444")
         self.assertEqual(data["preset"], "busy")
         self.assertEqual(data["brightness"], 80)
+        self.assertEqual(data["address"], "AA:BB:CC:DD:EE:FF")
         self.assertNotIn("injected", data)
 
     def test_load_rejects_symlink(self):
@@ -111,13 +138,29 @@ class StateSafetyTests(unittest.TestCase):
         victim = Path(self.temp.name) / "victim.json"
         victim.write_text('{"hex":"#ffffff","name":"from-symlink"}', encoding="utf-8")
         (directory / "luxafor-dot.json").symlink_to(victim)
-        self.assertEqual(mod.load_state(), {})
+        with self.assertRaises(PermissionError):
+            mod.load_state()
 
     def test_load_rejects_oversize(self):
         directory = Path(self.temp.name) / "omarchy"
         directory.mkdir(parents=True)
         (directory / "luxafor-dot.json").write_bytes(b"{" + b"\"a\":" * 3000 + b"1}")
-        self.assertEqual(mod.load_state(), {})
+        with self.assertRaises(PermissionError):
+            mod.load_state()
+
+    def test_load_rejects_fifo(self):
+        directory = Path(self.temp.name) / "omarchy"
+        directory.mkdir(parents=True)
+        os.mkfifo(directory / "luxafor-dot.json")
+        with self.assertRaises(PermissionError):
+            mod.load_state()
+
+    def test_load_rejects_directory_symlink(self):
+        real = Path(self.temp.name) / "other"
+        real.mkdir()
+        (Path(self.temp.name) / "omarchy").symlink_to(real)
+        with self.assertRaises(PermissionError):
+            mod.load_state()
 
     def test_save_does_not_follow_fixed_tmp_symlink(self):
         directory = Path(self.temp.name) / "omarchy"
@@ -130,18 +173,30 @@ class StateSafetyTests(unittest.TestCase):
         loaded = mod.load_state()
         self.assertEqual(loaded.get("hex"), "#22c55e")
 
+    def test_save_replaces_dest_symlink(self):
+        directory = Path(self.temp.name) / "omarchy"
+        directory.mkdir(parents=True)
+        victim = Path(self.temp.name) / "victim"
+        victim.write_text("keep\n", encoding="utf-8")
+        (directory / "luxafor-dot.json").symlink_to(victim)
+        mod.save_state({"hex": "#22c55e", "name": "LUX DOT"})
+        self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
+        self.assertEqual(mod.load_state().get("hex"), "#22c55e")
+
     def test_snapshot_caps_bluez_fields(self):
         info = {
             "connected": True,
             "paired": True,
-            "address": "C8:5F:FC:BE:A1:52" + "EXTRA" * 20,
-            "name": "LUX DOT " + ("A" * 200) + "\x1b[31m",
+            "address": "AA:BB:CC:DD:EE:FF" + "EXTRA" * 20,
+            "name": "LUX DOT " + ("A" * 200) + '<img src="http://127.0.0.1/x">\x1b[31m',
         }
         payload = mod.snapshot(info, {}, "x" * 1000)
         self.assertLessEqual(len(payload["name"]), mod.MAX_NAME)
         self.assertLessEqual(len(payload["address"]), mod.MAX_ADDRESS)
         self.assertLessEqual(len(payload["error"]), mod.MAX_ERROR)
         self.assertNotIn("\x1b", payload["name"])
+        self.assertNotIn("<", payload["name"])
+        self.assertNotIn(">", payload["name"])
 
 
 class QmlSafetyTests(unittest.TestCase):
@@ -153,6 +208,15 @@ class QmlSafetyTests(unittest.TestCase):
         self.assertEqual(texts, plains)
         self.assertIn("Model.displayName(light.status)", panel)
         self.assertIn("Model.plainText(light.error, 240)", panel)
+        self.assertIn("Model.coerceColorArg", panel)
+
+    def test_service_has_no_stdio_collector(self):
+        service = (Path(__file__).resolve().parents[1] / "Service.qml").read_text(encoding="utf-8")
+        self.assertNotIn("StdioCollector", service)
+        self.assertIn("SplitParser", service)
+        self.assertIn('splitMarker: ""', service)
+        self.assertIn("/usr/bin/python3", service)
+        self.assertIn('"-I"', service)
 
 
 if __name__ == "__main__":

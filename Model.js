@@ -27,6 +27,14 @@ var RIGHT_CLICK = {
   "Off": "off"
 }
 
+var NAMED_COLORS = {
+  off: true, black: true, red: true, orange: true, yellow: true,
+  green: true, cyan: true, blue: true, purple: true, magenta: true,
+  pink: true, white: true
+}
+
+var PATTERN_IDS = { rainbow: true, police: true }
+
 function presetById(id) {
   var key = String(id || "").toLowerCase()
   for (var i = 0; i < PRESETS.length; i++) {
@@ -82,7 +90,41 @@ function clipText(value, limit) {
 
 function plainText(value, limit) {
   var text = clipText(value, limit)
-  return text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim()
+  var out = ""
+  for (var i = 0; i < text.length && out.length < limit; i++) {
+    var ch = text.charAt(i)
+    var code = text.charCodeAt(i)
+    if (ch === "<" || ch === ">" || ch === "&") continue
+    if (code < 32 || (code >= 0x7f && code <= 0x9f)) continue
+    if (code === 0x061c || code === 0x200e || code === 0x200f) continue
+    if (code >= 0x202a && code <= 0x202e) continue
+    if (code >= 0x2066 && code <= 0x2069) continue
+    out += ch
+  }
+  return out.trim()
+}
+
+function coerceAddress(value) {
+  var raw = String(value || "").trim().toUpperCase().replace(/-/g, ":")
+  if (!raw) return ""
+  if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(raw)) return ""
+  return raw
+}
+
+function coerceColorArg(value) {
+  var raw = String(value || "").trim()
+  if (!raw || raw.length > 32 || raw.charAt(0) === "-") return ""
+  var key = raw.toLowerCase()
+  if (presetById(key)) return key
+  if (NAMED_COLORS[key]) return key
+  var hex = key.charAt(0) === "#" ? key : "#" + key
+  if (/^#[0-9a-f]{3}$/.test(hex) || /^#[0-9a-f]{6}$/.test(hex)) return normalizeHex(hex)
+  return ""
+}
+
+function coercePattern(value) {
+  var key = String(value || "").trim().toLowerCase()
+  return PATTERN_IDS[key] ? key : ""
 }
 
 function displayName(state) {
@@ -99,7 +141,7 @@ function parseStatus(raw) {
       ok: parsed.ok !== false,
       connected: parsed.connected === true,
       paired: parsed.paired === true,
-      address: clipText(parsed.address, 32),
+      address: coerceAddress(parsed.address),
       name: plainText(parsed.name, 64),
       hex: normalizeHex(parsed.hex),
       mode: clipText(parsed.mode, 16),

@@ -32,8 +32,9 @@ omarchy-shell shell rescanPlugins
 omarchy plugin remove io.github.rliessum.luxafor-dot
 ```
 
-That only removes the plugin. It does not unpair the Dot or change other
-Bluetooth settings.
+That removes the plugin files. It does not unpair the Dot, change other
+Bluetooth settings, or delete last-colour state. The state file is
+`~/.local/state/omarchy/luxafor-dot.json` and is left in place.
 
 ## Use
 
@@ -53,6 +54,10 @@ In the panel:
 | `esc` | Close |
 
 ### IPC
+
+`set` and `strobe` accept a presence id (`available`, `busy`, `away`,
+`meeting`, `off`), a named colour (`red`, `green`, …), or `#rrggbb`. Other
+strings are rejected.
 
 ```sh
 omarchy-shell io.github.rliessum.luxafor-dot preset busy
@@ -75,9 +80,11 @@ The helper is the same process the panel runs:
 ~/.config/omarchy/plugins/io.github.rliessum.luxafor-dot/bin/luxafor-dot off
 ```
 
-Last colour is stored in `~/.local/state/omarchy/luxafor-dot.json`. The device
-does not report the colour it is showing, so the bar lamp is the last command
-that succeeded.
+Last colour is stored in `~/.local/state/omarchy/luxafor-dot.json` (0600 in a
+0700 directory). The device does not report the colour it is showing, so the
+bar lamp is the last command that succeeded. The helper talks to BlueZ on the
+system bus and may run `/usr/bin/bluetoothctl connect` for a paired Dot. It
+does not use the network.
 
 ## Protocol
 

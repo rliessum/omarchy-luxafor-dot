@@ -78,12 +78,14 @@ Panel {
     function close(): void { root.close() }
     function toggle(): void { root.toggle() }
     function set(color: string): string {
-      light.setColor(String(color || "").trim())
+      var value = Model.coerceColorArg(color)
+      if (!value) return "invalid color"
+      light.setColor(value)
       return "ok"
     }
     function preset(name: string): string {
-      var item = Model.presetById(name)
-      if (!item) return "unknown preset: " + name
+      var item = Model.presetById(String(name || "").trim().slice(0, 32))
+      if (!item) return "unknown preset"
       light.setPreset(item.id)
       return "ok"
     }
@@ -92,7 +94,9 @@ Panel {
       return "ok"
     }
     function strobe(color: string): string {
-      light.strobe(String(color || "").trim() || hex)
+      var value = Model.coerceColorArg(color) || (root.hexIsUsable() ? hex : "red")
+      if (!Model.coerceColorArg(value)) return "invalid color"
+      light.strobe(value)
       return "ok"
     }
     function connectDevice(): string {
@@ -100,7 +104,14 @@ Panel {
       return "ok"
     }
     function status(): string {
-      return JSON.stringify(light.status)
+      return JSON.stringify({
+        ok: light.status.ok === true,
+        connected: light.connected,
+        hex: hex,
+        mode: Model.clipText(light.status.mode, 16),
+        preset: Model.clipText(light.preset, 32),
+        brightness: light.brightness
+      })
     }
   }
 
