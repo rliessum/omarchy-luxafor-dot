@@ -2,6 +2,7 @@
 """Packet-builder tests. No Bluetooth needed."""
 
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -217,6 +218,27 @@ class QmlSafetyTests(unittest.TestCase):
         self.assertIn('splitMarker: ""', service)
         self.assertIn("/usr/bin/python3", service)
         self.assertIn('"-I"', service)
+
+    def test_tree_does_not_name_package_installs(self):
+        root = Path(__file__).resolve().parents[1]
+        pattern = re.compile(
+            r"omarchy\s+pkg\s+(?:add|drop|remove|update)"
+            r"|(?:pacman|paru|yay|apt-get|apt|dnf|zypper|apk)\s+(?:-[A-Za-z]*[SRU]|install|remove|upgrade|add|del)"
+            r"|(?:pip3?|pipx)\s+install"
+            r"|python[23]?(?:\.[0-9]+)?\s+-m\s+pip\s+install"
+            r"|(?:npm|pnpm|yarn|bun)\s+(?:install|add)"
+            r"|cargo\s+install|go\s+install|gem\s+install|brew\s+(?:install|uninstall|upgrade)",
+            re.I,
+        )
+        hits = []
+        for path in root.rglob("*"):
+            if not path.is_file() or path.suffix in {".png", ".svg"} or path.name == "GE":
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for i, line in enumerate(text.splitlines(), 1):
+                if pattern.search(line):
+                    hits.append(f"{path.relative_to(root)}:{i}:{line.strip()}")
+        self.assertEqual(hits, [])
 
 
 if __name__ == "__main__":

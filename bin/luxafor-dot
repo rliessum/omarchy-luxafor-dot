@@ -434,7 +434,7 @@ def _bluez():
         import dbus  # type: ignore
     except ImportError as exc:
         raise DeviceError(
-            "python-dbus is missing; install it with: omarchy pkg add python-dbus python-gobject"
+            "python-dbus is missing; install python-dbus and python-gobject"
         ) from exc
     bus = dbus.SystemBus()
     om = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
